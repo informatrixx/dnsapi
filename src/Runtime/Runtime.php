@@ -5,20 +5,22 @@
 		function __construct(private bool $debug = false, private $writer = null) {
 			$this->writer ??= fn($record) => fwrite(STDERR, json_encode($record, JSON_UNESCAPED_SLASHES) . PHP_EOL);
 		}
-		function record(array $record): void {
+		function record(array $record, bool $priority = false): void {
 			if($this->debug) { ($this->writer)($record); return; }
-			$this->records[] = $record;
-			// Retain bounded failure context without emitting normal polling states on success.
-			if(count($this->records) > 128) array_shift($this->records);
+			$this->records[] = array('record' => $record, 'priority' => $priority);
+			if(count($this->records) <= 128) return;
+			// Prefer dropping the oldest routine result, even if it is the one just added.
+			$drop = array_search(false, array_map(fn($entry) => $entry['priority'], $this->records), true);
+			unset($this->records[$drop === false ? array_key_first($this->records) : $drop]);
 		}
 		function flush(): void {
-			foreach($this->records as $record) ($this->writer)($record);
+			foreach($this->records as $entry) ($this->writer)($entry['record']);
 			$this->records = array();
 		}
 	}
-	function dnsapiDiagnostic(array $record): void {
+	function dnsapiDiagnostic(array $record, bool $priority = false): void {
 		$diagnostics = $GLOBALS['dnsapiDiagnostics'] ?? null;
-		if($diagnostics instanceof DNSAPIDiagnostics) $diagnostics->record($record);
+		if($diagnostics instanceof DNSAPIDiagnostics) $diagnostics->record($record, $priority);
 		else fwrite(STDERR, json_encode($record, JSON_UNESCAPED_SLASHES) . PHP_EOL);
 	}
 

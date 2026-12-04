@@ -173,6 +173,6 @@
 			}
 		}
 		function summary(array $result, string $group, string $name): array {
-			return array('group' => $group, 'nameserver' => $name) + array_intersect_key($result, array_flip(array('server', 'transport', 'exit', 'duration_ms', 'rcode', 'aa', 'ra', 'rd', 'matched', 'ttl', 'negative_ttl', 'error', 'attempts')));
+			return array('group' => $group, 'nameserver' => $name) + array_intersect_key($result, array_flip(array('server', 'transport', 'exit', 'duration_ms', 'rcode', 'aa', 'ra', 'rd', 'matched', 'ttl', 'negative_ttl', 'error', 'attempts', 'cname', 'referral')));
 		}
 	}

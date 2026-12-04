@@ -120,8 +120,10 @@ mode uses only provider inventory for preflight.
 Successful auth hooks are quiet by default: stdout contains only the operation ID
 needed by cleanup. Pending NXDOMAIN/NODATA/TXT-mismatch polling states are buffered
 in memory, not emitted as hook errors. Verification and deadlines are unchanged.
-On failure the most recent 128 diagnostic records are emitted to stderr before
-the terminal error. Set `certbot.debug` to the JSON boolean `true` to stream every
+On failure up to 128 diagnostic records are emitted to stderr before the
+terminal error. The buffer evicts routine results before failed propagation
+checks and retains the most recent entries within each priority.
+Set `certbot.debug` to the JSON boolean `true` to stream every
 preflight/propagation diagnostic, including during successful runs. Certbot labels
 all stderr as "error output", even when the hook exits successfully. Debug output
 is not duplicated when a failure flushes the buffer.
