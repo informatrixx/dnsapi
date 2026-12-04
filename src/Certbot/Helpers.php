@@ -115,8 +115,11 @@
 				$active = $record !== null && ($record['state'] === null || $record['state'] === 'yes');
 				$servers[$data['zone']] ??= $settings['propagation_mode'] === 'strict' ? $dns->authorities($data['zone']) : array();
 				$result = $dns->check('_acme-challenge.' . $identifier, $entry['CERTBOT_VALIDATION'], $servers[$data['zone']]);
-				foreach($result['results'] as $diagnostic)
-					fwrite(STDERR, json_encode(array('event' => 'PROPAGATION', 'mode' => $settings['propagation_mode'], 'identifier' => $identifier, 'provider_active' => $active, 'remaining_seconds' => (int)$deadline->remaining()) + $diagnostic, JSON_UNESCAPED_SLASHES) . PHP_EOL);
+				foreach($result['results'] as $diagnostic) {
+					$priority = !$active || $diagnostic['error'] !== 'OK' || $diagnostic['cname']
+						|| ($diagnostic['group'] === 'authoritative' && $diagnostic['referral']);
+					dnsapiDiagnostic(array('event' => 'PROPAGATION', 'mode' => $settings['propagation_mode'], 'identifier' => $identifier, 'provider_active' => $active, 'remaining_seconds' => (int)$deadline->remaining()) + $diagnostic, $priority);
+				}
 				$all = $all && $active && $result['success'];
 			}
 			if($all) return;

@@ -1,5 +1,29 @@
 <?php
 	require_once __DIR__ . '/../Provider/Transport.php';
+	class DNSAPIDiagnostics {
+		private array $records = array();
+		function __construct(private bool $debug = false, private $writer = null) {
+			$this->writer ??= fn($record) => fwrite(STDERR, json_encode($record, JSON_UNESCAPED_SLASHES) . PHP_EOL);
+		}
+		function record(array $record, bool $priority = false): void {
+			if($this->debug) { ($this->writer)($record); return; }
+			$this->records[] = array('record' => $record, 'priority' => $priority);
+			if(count($this->records) <= 128) return;
+			// Prefer dropping the oldest routine result, even if it is the one just added.
+			$drop = array_search(false, array_map(fn($entry) => $entry['priority'], $this->records), true);
+			unset($this->records[$drop === false ? array_key_first($this->records) : $drop]);
+		}
+		function flush(): void {
+			foreach($this->records as $entry) ($this->writer)($entry['record']);
+			$this->records = array();
+		}
+	}
+	function dnsapiDiagnostic(array $record, bool $priority = false): void {
+		$diagnostics = $GLOBALS['dnsapiDiagnostics'] ?? null;
+		if($diagnostics instanceof DNSAPIDiagnostics) $diagnostics->record($record, $priority);
+		else fwrite(STDERR, json_encode($record, JSON_UNESCAPED_SLASHES) . PHP_EOL);
+	}
+
 	class DNSAPIDeadline {
 		private float $end;
 		function __construct(float $seconds) {

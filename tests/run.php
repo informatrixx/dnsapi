@@ -29,6 +29,58 @@
 	$result = DNSAPIDNS::parse($negative, $name, 'expected');
 	check($result['negative_ttl'] === 3400 && !$result['aa'] && $result['ra'], 'negative TTL and flags');
 	$settings = dnsapiSettings(array());
+	check($settings['debug'] === false, 'hook diagnostics default to quiet success');
+	rejects(fn() => dnsapiSettings(array('certbot' => array('debug' => 'false'))), 'debug requires a JSON boolean, not a truthy string');
+	rejects(fn() => dnsapiSettings(array('certbot' => array('debug' => 1))), 'debug rejects non-boolean numeric values');
+	$diagnosticOutput = array();
+	$diagnostics = new DNSAPIDiagnostics(false, function($record) use (&$diagnosticOutput) { $diagnosticOutput[] = $record; });
+	for($i = 0; $i < 130; $i++) $diagnostics->record(array('event' => 'PROPAGATION', 'sequence' => $i));
+	check(!$diagnosticOutput, 'pending polling diagnostics are not written on the success path');
+	$diagnostics->flush();
+	check(count($diagnosticOutput) === 128 && $diagnosticOutput[0]['sequence'] === 2 && $diagnosticOutput[127]['sequence'] === 129, 'failure context retains only the most recent 128 records');
+	$diagnostics->flush();
+	check(count($diagnosticOutput) === 128, 'flushing failure context twice does not duplicate output');
+	$diagnosticOutput = array();
+	$diagnostics = new DNSAPIDiagnostics(true, function($record) use (&$diagnosticOutput) { $diagnosticOutput[] = $record; });
+	$diagnostics->record(array('event' => 'PREFLIGHT'));
+	check(count($diagnosticOutput) === 1, 'debug emits diagnostics immediately');
+	$diagnostics->flush();
+	check(count($diagnosticOutput) === 1, 'debug failure flush does not duplicate streamed output');
+	$batchEntries = $batchRecords = $batchDiagnostics = array();
+	for($i = 0; $i < 45; $i++) {
+		$identifier = 'batch' . $i . '.example.test';
+		$batchEntries[] = array('CERTBOT_IDENTIFIER' => $identifier, 'CERTBOT_VALIDATION' => 'expected', 'phase' => 'created');
+		$batchRecords[] = array('id' => (string)$i, 'name' => '_acme-challenge.' . $identifier . '.', 'type' => 'TXT', 'value' => 'expected');
+	}
+	$batchConfig = array('certbot' => array('propagation_mode' => 'recursive'),
+		'domains' => array('example.test' => array('API' => 'HetznerCloud', 'zoneID' => '1')),
+		'API' => array('HetznerCloud' => array('recordsURL' => 'https://api.hetzner.cloud/v1/zones', 'APIToken' => 'fixture')));
+	$batchDeadline = new class(5) extends DNSAPIDeadline {
+		function pause(float $seconds): void { throw new RuntimeException('PROPAGATION_TIMEOUT'); }
+	};
+	$GLOBALS['dnsapiProviderFactory'] = fn() => new class($batchRecords) {
+		function __construct(private array $records) {}
+		function getRecords(): array { return $this->records; }
+	};
+	$GLOBALS['dnsapiDNSRunner'] = function($args) {
+		$owner = $args[4];
+		$output = $owner === '_acme-challenge.batch0.example.test.'
+			? answer('NXDOMAIN', 'qr rd ra')
+			: answer(flags: 'qr rd ra', records: "$owner 120 IN TXT \"expected\"");
+		return array('output' => $output, 'exit' => 0, 'duration_ms' => 1);
+	};
+	$GLOBALS['dnsapiDiagnostics'] = new DNSAPIDiagnostics(false, function($record) use (&$batchDiagnostics) { $batchDiagnostics[] = $record; });
+	try {
+		dnsapiWait($batchConfig, $batchEntries, $batchDeadline);
+		check(false, 'one failing challenge must block the full batch');
+	} catch(RuntimeException $error) {
+		check($error->getMessage() === 'PROPAGATION_TIMEOUT', 'batch remains pending when the first challenge fails');
+	}
+	$GLOBALS['dnsapiDiagnostics']->flush();
+	unset($GLOBALS['dnsapiDiagnostics'], $GLOBALS['dnsapiProviderFactory'], $GLOBALS['dnsapiDNSRunner']);
+	$batchErrors = array_filter($batchDiagnostics, fn($record) => $record['error'] === 'NXDOMAIN');
+	check(count($batchDiagnostics) === 128 && count($batchErrors) === 3
+		&& array_unique(array_column($batchErrors, 'identifier')) === array('batch0.example.test'), 'large batch retains the first failing challenge across all three resolvers');
 	rejects(fn() => dnsapiWait(array(), array(), new DNSAPIDeadline(1)), 'empty verification never passes');
 	rejects(fn() => dnsapiWait(array(), array(array('CERTBOT_IDENTIFIER' => 'example.test', 'CERTBOT_VALIDATION' => '', 'phase' => 'created')), new DNSAPIDeadline(1)), 'empty expected TXT fails before DNS or provider access');
 	rejects(fn() => dnsapiWait(array(), array(array('CERTBOT_IDENTIFIER' => 'example.test', 'CERTBOT_VALIDATION' => 'token', 'phase' => 'prepared')), new DNSAPIDeadline(1)), 'unconfirmed operation never passes verification');
