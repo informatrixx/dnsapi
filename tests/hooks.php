@@ -31,20 +31,84 @@
 		$cleanup = hookProcess('certbot-dnsapi-cleanup.php', array_replace($secondEnv, array('CERTBOT_AUTH_OUTPUT' => $second['output'])));
 		check($cleanup['exit'] === 0, 'cleanup retry succeeds');
 		$trace = $directory . '/dns-trace';
-		$batchEnv = array_replace($environment, array('DNSAPI_FIXTURE_DNS_TRACE' => $trace));
+		$batchEnv = array_replace($environment, array('DNSAPI_FIXTURE_TRACE' => $trace));
 		$batch = array();
 		foreach(array('first', 'second', 'third') as $index => $label) {
 			$env = array_replace($batchEnv, array('CERTBOT_DOMAIN' => $label . '.example.test', 'CERTBOT_VALIDATION' => $label . '-token', 'CERTBOT_REMAINING_CHALLENGES' => (string)(2 - $index)));
 			$batch[] = array($env, hookProcess('certbot-dnsapi-authenticator.php', $env));
 			check(end($batch)[1]['exit'] === 0, 'batch challenge succeeds: ' . $label);
-			if($index < 2) check(!file_exists($trace) && count(json_decode(file_get_contents($environment['DNSAPI_FIXTURE_STATE']), true)) === $index + 1, 'no DNS checks before all challenges are created');
+			if($index < 2) check(!str_contains(file_get_contents($trace), 'query ') && count(json_decode(file_get_contents($environment['DNSAPI_FIXTURE_STATE']), true)) === $index + 1, 'no DNS checks before all challenges are created');
 		}
-		check(file_exists($trace) && count(json_decode(file_get_contents($environment['DNSAPI_FIXTURE_STATE']), true)) === 3, 'final hook checks all created challenges');
+		check(str_contains(file_get_contents($trace), 'query ') && count(json_decode(file_get_contents($environment['DNSAPI_FIXTURE_STATE']), true)) === 3, 'final hook checks all created challenges');
 		foreach($batch as [$env, $auth]) check(hookProcess('certbot-dnsapi-cleanup.php', array_replace($env, array('CERTBOT_AUTH_OUTPUT' => $auth['output'])))['exit'] === 0, 'batch challenge cleanup');
 		$first = hookProcess('certbot-dnsapi-authenticator.php', $environment);
 		$failed = hookProcess('certbot-dnsapi-authenticator.php', array_replace($secondEnv, array('DNSAPI_FIXTURE_FAILURE' => 'preflight-refused')));
 		check($first['exit'] === 0 && $failed['exit'] === 1 && str_contains($failed['error'], 'CHALLENGE_AUTHORITY_UNCONFIRMED'), 'final preflight failure rejects the batch');
 		check(!json_decode(file_get_contents($environment['DNSAPI_FIXTURE_STATE']), true) && !json_decode(file_get_contents($environment['DNSAPI_JOURNAL_FILE']), true)['journal'], 'final preflight failure cleans every owned challenge');
+
+		$multiZoneEnv = array_replace($environment, array(
+			'DNSAPI_CONFIG_FILE' => $directory . '/multizone-config.json',
+			'DNSAPI_JOURNAL_FILE' => $directory . '/multizone-journal.json',
+			'DNSAPI_FIXTURE_STATE' => $directory . '/multizone-records',
+			'DNSAPI_FIXTURE_TRACE' => $directory . '/multizone-trace',
+			'DNSAPI_FIXTURE_ZONE_IPS' => json_encode(array('example.test' => '192.0.2.53', 'other.test' => '192.0.2.54')),
+			'DNSAPI_FIXTURE_REFUSED_NAME' => '_acme-challenge.other.test.',
+		));
+		$multiZoneConfig = json_decode(file_get_contents($environment['DNSAPI_CONFIG_FILE']), true);
+		$multiZoneConfig['certbot']['propagation_timeout_seconds'] = 5;
+		$multiZoneConfig['domains']['other.test'] = array('zoneID' => 'other.test', 'API' => 'Netcup');
+		$multiZoneConfig['API']['Netcup'] = array('endpointURL' => 'https://ccp.netcup.net/run/webservice/servers/endpoint.php?JSON', 'KundenNR' => 'fixture', 'APIKey' => 'fixture', 'APIPass' => 'fixture');
+		file_put_contents($multiZoneEnv['DNSAPI_CONFIG_FILE'], json_encode($multiZoneConfig));
+		$zoneAPath = $multiZoneEnv['DNSAPI_FIXTURE_STATE'] . '.example.test';
+		$zoneBPath = $multiZoneEnv['DNSAPI_FIXTURE_STATE'] . '.other.test';
+		$foreignA = array('foreign' => array('id' => 'foreign', 'name' => '_acme-challenge.example.test.', 'type' => 'TXT', 'value' => 'foreign-a'));
+		$foreignB = array('foreign' => array('id' => 'foreign', 'name' => '_acme-challenge.other.test.', 'type' => 'TXT', 'value' => 'foreign-b'));
+		$readFixture = fn($path) => json_decode(file_get_contents($path), true, 512, JSON_THROW_ON_ERROR);
+		foreach(array('', 'example.test', 'other.test') as $failedZone) {
+			file_put_contents($zoneAPath, json_encode($foreignA));
+			file_put_contents($zoneBPath, json_encode($foreignB));
+			file_put_contents($multiZoneEnv['DNSAPI_FIXTURE_TRACE'], '');
+			$first = hookProcess('certbot-dnsapi-authenticator.php', $multiZoneEnv);
+			$last = hookProcess('certbot-dnsapi-authenticator.php', array_replace($multiZoneEnv, array(
+				'CERTBOT_DOMAIN' => 'other.test', 'CERTBOT_VALIDATION' => 'second-token',
+				'CERTBOT_REMAINING_CHALLENGES' => '0', 'DNSAPI_FIXTURE_DELETE_FAILURE_ZONE' => $failedZone,
+			)));
+			check($first['exit'] === 0 && $last['exit'] === 1 && str_contains($last['error'], 'CHALLENGE_AUTHORITY_UNCONFIRMED'), 'second-zone refusal aborts the strict batch');
+			$events = file($multiZoneEnv['DNSAPI_FIXTURE_TRACE'], FILE_IGNORE_NEW_LINES);
+			check($events === array(
+				'create _acme-challenge.example.test.',
+				'create _acme-challenge.other.test.',
+				'query NS example.test. @1.1.1.1',
+				'query A ns.example.test. @1.1.1.1',
+				'query AAAA ns.example.test. @1.1.1.1',
+				'query TXT _acme-challenge.example.test. @192.0.2.53',
+				'query NS other.test. @1.1.1.1',
+				'query A ns.other.test. @1.1.1.1',
+				'query AAAA ns.other.test. @1.1.1.1',
+				'query TXT _acme-challenge.other.test. @192.0.2.54',
+			), 'both writes precede DNS checks and preflight uses each zone authoritative IP');
+			$pending = $readFixture($multiZoneEnv['DNSAPI_JOURNAL_FILE'])['journal'];
+			$zoneARecords = $readFixture($zoneAPath);
+			$zoneBRecords = $readFixture($zoneBPath);
+			if($failedZone === '') {
+				check($zoneARecords === $foreignA && $zoneBRecords === $foreignB && !$pending, 'batch cleanup removes only owned TXT in both zones');
+				continue;
+			}
+			$operation = $failedZone === 'example.test' ? $first['output'] : $last['output'];
+			$token = $failedZone === 'example.test' ? 'first-token' : 'second-token';
+			$provider = $failedZone === 'example.test' ? 'HetznerCloud:1' : 'Netcup:other.test';
+			check(array_keys($pending) === array($operation) && ($pending[$operation]['zone'] ?? null) === $failedZone
+				&& $pending[$operation]['provider_key'] === $provider && $pending[$operation]['record']['value'] === $token
+				&& $pending[$operation]['cleanup_failed'] === true, 'only the failed provider operation remains recoverable');
+			$failedRecords = $failedZone === 'example.test' ? $zoneARecords : $zoneBRecords;
+			check(count($failedRecords) === 2 && ($failedRecords[hash('sha256', $token)]['value'] ?? null) === $token
+				&& $zoneARecords['foreign'] === $foreignA['foreign'] && $zoneBRecords['foreign'] === $foreignB['foreign']
+				&& ($failedZone === 'example.test' ? $zoneBRecords === $foreignB : $zoneARecords === $foreignA), 'cleanup failure leaves only the pending owned TXT and preserves both foreign records');
+			$recover = hookProcess('dnsapi-recovery.php', $multiZoneEnv, array('--run=' . $pending[$operation]['run'], '--apply'));
+			check($recover['exit'] === 0 && !$readFixture($multiZoneEnv['DNSAPI_JOURNAL_FILE'])['journal']
+				&& $readFixture($zoneAPath) === $foreignA && $readFixture($zoneBPath) === $foreignB, 'recovery removes the remaining owned TXT without touching either foreign value');
+		}
+
 		$crash = hookProcess('certbot-dnsapi-authenticator.php', array_replace($environment, array('CERTBOT_REMAINING_CHALLENGES' => '0', 'DNSAPI_FIXTURE_FAILURE' => 'crash')));
 		$journal = json_decode(file_get_contents($environment['DNSAPI_JOURNAL_FILE']), true);
 		$entry = reset($journal['journal']);
