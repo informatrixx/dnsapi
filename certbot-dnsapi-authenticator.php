@@ -39,12 +39,9 @@
 		}
 		$apis = array();
 		$data = dnsapiProvider($config, $identifier, $apis);
-		$dns = new DNSAPIDNS($settings, $GLOBALS['dnsapiDeadline']);
-		if($settings['propagation_mode'] === 'strict')
-			$dns->preflight('_acme-challenge.' . $identifier, $dns->authorities($data['zone']));
 		$records = $data['api']->getRecords();
 		if(!is_array($records)) throw new RuntimeException('PROVIDER_READ_FAILED');
-		if($settings['propagation_mode'] === 'recursive') DNSAPIDNS::providerPreflight($records, $data['zone'], '_acme-challenge.' . $identifier);
+		DNSAPIDNS::providerPreflight($records, $data['zone'], '_acme-challenge.' . $identifier);
 		$existing = dnsapiFindChallenge($records, $data['zone'], $identifier, $validation);
 		$ttl = dnsapiChallengeTTL($records, $data['zone'], $identifier);
 		$id = bin2hex(random_bytes(16));
@@ -63,6 +60,19 @@
 		echo $id . PHP_EOL;
 		if($remaining === 0) {
 			$entries = dnsapiBatchEntries($journal->data['journal'], $run, $expected);
+			if($settings['propagation_mode'] === 'strict') {
+				$dns = new DNSAPIDNS($settings, $GLOBALS['dnsapiDeadline']);
+				$authorities = $checked = array();
+				foreach($entries as $challenge) {
+					$name = dnsapiIdentifier($challenge['CERTBOT_IDENTIFIER']);
+					$zone = $challenge['zone'];
+					$key = $zone . ':' . $name;
+					if(isset($checked[$key])) continue;
+					$authorities[$zone] ??= $dns->authorities($zone);
+					$dns->preflight('_acme-challenge.' . $name, $authorities[$zone]);
+					$checked[$key] = true;
+				}
+			}
 			dnsapiWait($config, $entries, $GLOBALS['dnsapiDeadline']);
 		}
 	} catch(Throwable $error) {

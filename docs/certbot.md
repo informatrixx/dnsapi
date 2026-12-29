@@ -66,8 +66,11 @@ In `strict` mode every authoritative nameserver must confirm the exact TXT value
 every configured recursive resolver must also confirm it. For multiple IPs of
 one nameserver, at least one must confirm; contradictory reachable answers block
 success. An unreachable IPv6 address alone does not defeat successful IPv4.
-CNAMEs and delegated challenge names are rejected by the strict authoritative preflight
-before mutation. There is no automatic weaker verification mode.
+CNAMEs and delegated challenge names are rejected by the provider inventory before
+mutation. After all challenges are created, strict authoritative preflight also
+checks each challenge name. If that check fails, the batch is cleaned up; public
+delegations absent from provider inventory may therefore be detected after writes.
+There is no automatic weaker verification mode.
 
 Use `recursive` explicitly for networks where direct authoritative queries are
 unavailable. This mode makes no authoritative or NS-discovery DNS calls in the
@@ -76,7 +79,7 @@ value at **every** configured recursive resolver, within the same deadline.
 Old TXT values, partial resolver success and elapsed time alone never suffice.
 All challenges are created first and verified together by the last hook.
 
-Before writing, recursive mode checks the provider inventory for CNAME at the
+Before writing, both modes check the provider inventory for CNAME at the
 challenge owner, NS delegation below the configured zone along the name's path,
 and DNAME on that path. These are rejected; ordinary zone-apex NS records are
 allowed. No recursive query of the new challenge name is made before creation,
@@ -113,8 +116,8 @@ optional direct-authority diagnostics with a separate 60-second budget; their
 failure does not change the recursive check's exit status. Without that flag,
 recursive-mode Doctor does not discover or query authorities.
 Avoid querying nonexistent challenges through recursive resolvers immediately
-before issuance: this can create negative cache entries. Normal auth preflight
-queries challenge names only at authoritative IPs in strict mode; recursive
+before issuance: this can create negative cache entries. After creation, strict auth preflight
+queries challenge names only at authoritative IPs; recursive
 mode uses only provider inventory for preflight.
 
 Successful auth hooks are quiet by default: stdout contains only the operation ID
