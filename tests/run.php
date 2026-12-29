@@ -28,6 +28,11 @@
 	$negative = answer('NXDOMAIN', 'qr rd ra', '', 'example.test. 3400 IN SOA ns.example.test. hostmaster.example.test. 1 2 3 4 3600');
 	$result = DNSAPIDNS::parse($negative, $name, 'expected');
 	check($result['negative_ttl'] === 3400 && !$result['aa'] && $result['ra'], 'negative TTL and flags');
+	$authority = 'example.test. 3600 IN NS ns.example.test.';
+	$result = DNSAPIDNS::parse(answer(records: $txt . '"expected"', authority: $authority), $name, 'expected');
+	check($result['aa'] && $result['matched'] && !$result['referral'], 'authoritative answer with NS authority records is not a referral');
+	$result = DNSAPIDNS::parse(answer(flags: 'qr', authority: $authority), $name, 'expected');
+	check(!$result['aa'] && $result['referral'], 'non-authoritative NS delegation remains a referral');
 	$settings = dnsapiSettings(array());
 	check($settings['debug'] === false, 'hook diagnostics default to quiet success');
 	rejects(fn() => dnsapiSettings(array('certbot' => array('debug' => 'false'))), 'debug requires a JSON boolean, not a truthy string');

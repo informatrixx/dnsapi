@@ -14,7 +14,7 @@
 	try {
 		$first = hookProcess('certbot-dnsapi-authenticator.php', $environment);
 		check($first['exit'] === 0 && preg_match('/^[a-f0-9]{32}$/D', $first['output']) === 1, 'first hook writes only operation ID');
-		check(!str_contains($first['error'], 'PROPAGATION'), 'batch first hook does not wait');
+		check(!str_contains($first['error'], 'PROPAGATION') && !str_contains($first['error'], 'PREFLIGHT'), 'batch first hook does not perform DNS checks');
 		$other = hookProcess('certbot-dnsapi-authenticator.php', array_replace($environment, array('DNSAPI_RUN_ID' => 'other-run')));
 		check($other['exit'] === 1 && str_contains($other['error'], 'CHALLENGE_OWNED_BY_OTHER_RUN'), 'concurrent order rejected');
 		$secondEnv = array_replace($environment, array('CERTBOT_VALIDATION' => 'second-token', 'CERTBOT_REMAINING_CHALLENGES' => '0'));
@@ -30,6 +30,21 @@
 		check($failed['exit'] === 1 && isset($journal['journal'][$second['output']]), 'cleanup read failure retains entry');
 		$cleanup = hookProcess('certbot-dnsapi-cleanup.php', array_replace($secondEnv, array('CERTBOT_AUTH_OUTPUT' => $second['output'])));
 		check($cleanup['exit'] === 0, 'cleanup retry succeeds');
+		$trace = $directory . '/dns-trace';
+		$batchEnv = array_replace($environment, array('DNSAPI_FIXTURE_DNS_TRACE' => $trace));
+		$batch = array();
+		foreach(array('first', 'second', 'third') as $index => $label) {
+			$env = array_replace($batchEnv, array('CERTBOT_DOMAIN' => $label . '.example.test', 'CERTBOT_VALIDATION' => $label . '-token', 'CERTBOT_REMAINING_CHALLENGES' => (string)(2 - $index)));
+			$batch[] = array($env, hookProcess('certbot-dnsapi-authenticator.php', $env));
+			check(end($batch)[1]['exit'] === 0, 'batch challenge succeeds: ' . $label);
+			if($index < 2) check(!file_exists($trace) && count(json_decode(file_get_contents($environment['DNSAPI_FIXTURE_STATE']), true)) === $index + 1, 'no DNS checks before all challenges are created');
+		}
+		check(file_exists($trace) && count(json_decode(file_get_contents($environment['DNSAPI_FIXTURE_STATE']), true)) === 3, 'final hook checks all created challenges');
+		foreach($batch as [$env, $auth]) check(hookProcess('certbot-dnsapi-cleanup.php', array_replace($env, array('CERTBOT_AUTH_OUTPUT' => $auth['output'])))['exit'] === 0, 'batch challenge cleanup');
+		$first = hookProcess('certbot-dnsapi-authenticator.php', $environment);
+		$failed = hookProcess('certbot-dnsapi-authenticator.php', array_replace($secondEnv, array('DNSAPI_FIXTURE_FAILURE' => 'preflight-refused')));
+		check($first['exit'] === 0 && $failed['exit'] === 1 && str_contains($failed['error'], 'CHALLENGE_AUTHORITY_UNCONFIRMED'), 'final preflight failure rejects the batch');
+		check(!json_decode(file_get_contents($environment['DNSAPI_FIXTURE_STATE']), true) && !json_decode(file_get_contents($environment['DNSAPI_JOURNAL_FILE']), true)['journal'], 'final preflight failure cleans every owned challenge');
 		$crash = hookProcess('certbot-dnsapi-authenticator.php', array_replace($environment, array('CERTBOT_REMAINING_CHALLENGES' => '0', 'DNSAPI_FIXTURE_FAILURE' => 'crash')));
 		$journal = json_decode(file_get_contents($environment['DNSAPI_JOURNAL_FILE']), true);
 		$entry = reset($journal['journal']);
@@ -106,7 +121,7 @@
 		file_put_contents($environment['DNSAPI_CONFIG_FILE'], json_encode($quietConfig));
 		$refused = hookProcess('certbot-dnsapi-authenticator.php', array_replace($quietEnv, array('DNSAPI_FIXTURE_FAILURE' => 'preflight-refused')));
 		check($refused['exit'] === 1 && str_contains($refused['error'], 'CHALLENGE_AUTHORITY_UNCONFIRMED') && str_contains($refused['error'], '"event":"PREFLIGHT"') && str_contains($refused['error'], '"error":"REFUSED"'), 'default preflight failure retains actionable authority diagnostics');
-		check(!json_decode(file_get_contents($environment['DNSAPI_FIXTURE_STATE']), true), 'preflight diagnostic failure still prevents provider writes');
+		check(!json_decode(file_get_contents($environment['DNSAPI_FIXTURE_STATE']), true), 'preflight diagnostic failure cleans the created challenge');
 		$quietConfig['certbot']['propagation_mode'] = 'recursive';
 		$quietConfig['certbot']['debug'] = true;
 		file_put_contents($environment['DNSAPI_CONFIG_FILE'], json_encode($quietConfig));

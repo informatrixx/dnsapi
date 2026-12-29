@@ -60,7 +60,7 @@
 				if(!preg_match('/^(\S+)\s+(\d+)\s+IN\s+(\S+)\s+(.+)$/', $line, $match)) continue;
 				[$all, $owner, $ttl, $type, $value] = $match;
 				$owner = strtolower(rtrim($owner, '.'));
-				if($section === 'AUTHORITY' && $type === 'NS') $result['referral'] = true;
+				if($section === 'AUTHORITY' && $type === 'NS' && !$result['aa']) $result['referral'] = true;
 				if($section === 'AUTHORITY' && $type === 'SOA') {
 					$fields = preg_split('/\s+/', trim($value));
 					if(count($fields) === 7 && ctype_digit($fields[6])) $result['negative_ttl'] = min((int)$ttl, (int)$fields[6]);
